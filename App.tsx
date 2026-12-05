@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import MemosScreen from './src/screens/Memos';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 

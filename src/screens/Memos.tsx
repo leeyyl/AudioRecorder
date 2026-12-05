@@ -1,12 +1,13 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { View, StyleSheet, FlatList, Pressable } from 'react-native'
 import {
-  View,
-  StyleSheet,
-  FlatList,
-  Pressable,
-} from 'react-native'
-import { Audio } from 'expo-av'
-import { Recording } from 'expo-av/build/Audio'
+  RecordingPresets,
+  type RecordingOptions,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from 'expo-audio'
 import Animated, {
   interpolate,
   useAnimatedStyle,
@@ -15,76 +16,93 @@ import Animated, {
 } from 'react-native-reanimated'
 import MemoItem, { Memo } from '../components/MemoItem'
 
+const recordingOptions: RecordingOptions = {
+  ...RecordingPresets.HIGH_QUALITY,
+  isMeteringEnabled: true,
+}
+
 /**
  * Audio recorder home screen
  */
 export default function MemosScreen() {
-  const [recording, setRecording] = useState<Recording>()
+  const audioRecorder = useAudioRecorder(recordingOptions)
+  const recorderState = useAudioRecorderState(audioRecorder, 100)
   const [memos, setMemos] = useState<Memo[]>([])
-  const [audioMetering, setAudioMetering] = useState<number[]>([])
+  const audioMeteringRef = useRef<number[]>([])
   const metering = useSharedValue(-100)
+  const isRecordingShared = useSharedValue(false)
+
+  useEffect(() => {
+    isRecordingShared.value = recorderState.isRecording
+  }, [recorderState.isRecording, isRecordingShared])
+
+  useEffect(() => {
+    if (recorderState.isRecording && typeof recorderState.metering === 'number') {
+      metering.value = recorderState.metering
+      audioMeteringRef.current.push(recorderState.metering)
+    }
+  }, [recorderState, metering])
 
   /**
    * Start recording
    */
   const startRecording = useCallback(async () => {
     try {
-      setAudioMetering([])
+      audioMeteringRef.current = []
 
-      await Audio.requestPermissionsAsync()
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
+      const permission = await requestRecordingPermissionsAsync()
+      if (!permission.granted) {
+        console.warn('Microphone permission was denied')
+        return
+      }
+
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
       })
 
-      const { recording } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY,
-        undefined,
-        100
-      )
-      setRecording(recording)
-
-      recording.setOnRecordingStatusUpdate((status) => {
-        if (status.metering) {
-          metering.value = status.metering
-          setAudioMetering((curVal) => [...curVal, status.metering || -100])
-        }
-      })
+      await audioRecorder.prepareToRecordAsync()
+      audioRecorder.record()
     } catch (err) {
       console.error('Failed to start recording', err)
     }
-  }, [])
+  }, [audioRecorder])
 
   /**
    * Stop recording and save the memo
    */
   const stopRecording = useCallback(async () => {
-    if (!recording) {
+    if (!recorderState.isRecording) {
       return
     }
 
-    setRecording(undefined)
-    await recording.stopAndUnloadAsync()
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-    })
-    const uri = recording.getURI()
-    // Reset metering to cancel the wave animation
-    metering.value = -100
-    if (uri) {
-      setMemos((existingMemos) => [
-        { uri, metering: audioMetering },
-        ...existingMemos,
-      ])
+    try {
+      await audioRecorder.stop()
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+      })
+      const uri = audioRecorder.uri ?? recorderState.url
+      // Reset metering to cancel the wave animation
+      metering.value = -100
+      if (uri) {
+        const recordedMetering = [...audioMeteringRef.current]
+        setMemos((existingMemos) => [
+          { uri, metering: recordedMetering },
+          ...existingMemos,
+        ])
+      }
+    } catch (err) {
+      console.error('Failed to stop recording', err)
     }
-  }, [recording, audioMetering])
+  }, [audioRecorder, recorderState.isRecording, recorderState.url, metering])
 
   /**
    * Red circle animation
    */
   const animatedRedCircle = useAnimatedStyle(() => ({
-    width: withTiming(recording ? '60%' : '100%'),
-    borderRadius: withTiming(recording ? 5 : 35),
+    width: withTiming(isRecordingShared.value ? 35 : 58),
+    borderRadius: withTiming(isRecordingShared.value ? 5 : 29),
   }))
 
   /**
@@ -112,7 +130,8 @@ export default function MemosScreen() {
     <View style={styles.container}>
       <FlatList
         data={memos}
-        renderItem={({ item, index }) => <MemoItem key={index} memo={item} />}
+        keyExtractor={(item) => item.uri}
+        renderItem={({ item }) => <MemoItem memo={item} />}
       />
 
       <View style={styles.footer}>
@@ -120,7 +139,7 @@ export default function MemosScreen() {
           <Animated.View style={[styles.recordWave, animatedRecording]} />
           <Pressable
             style={styles.recordButton}
-            onPress={recording ? stopRecording : startRecording}
+            onPress={recorderState.isRecording ? stopRecording : startRecording}
           >
             <Animated.View style={[styles.redCircle, animatedRedCircle]} />
           </Pressable>

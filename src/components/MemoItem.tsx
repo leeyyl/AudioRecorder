@@ -1,14 +1,8 @@
+import { useCallback, useEffect } from 'react'
 import { View, Text, StyleSheet } from 'react-native'
 import { FontAwesome5 } from '@expo/vector-icons'
-import { useState, useEffect, useCallback } from 'react'
-import { AVPlaybackStatus, Audio } from 'expo-av'
-import { Sound } from 'expo-av/build/Audio'
-import Animated, {
-  Extrapolation,
-  interpolate,
-  useAnimatedStyle,
-  withTiming,
-} from 'react-native-reanimated'
+import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio'
+import { Extrapolation, interpolate } from 'react-native-reanimated'
 
 export type Memo = {
   uri: string // audio file uri
@@ -19,103 +13,67 @@ export type Memo = {
  * Component to display an audio record item
  */
 const MemoItem = ({ memo }: { memo: Memo }) => {
-  const [sound, setSound] = useState<Sound>()
-  const [status, setStatus] = useState<AVPlaybackStatus>()
-
-  /**
-   * Load the audio file
-   */
-  async function loadSound() {
-    const { sound } = await Audio.Sound.createAsync(
-      { uri: memo.uri },
-      { progressUpdateIntervalMillis: 1000 / 60 },
-      onPlaybackStatusUpdate
-    )
-    setSound(sound)
-  }
-
-  /**
-   * Callback to update the playback status
-   */
-  const onPlaybackStatusUpdate = useCallback(
-    async (newStatus: AVPlaybackStatus) => {
-      setStatus(newStatus)
-
-      if (!newStatus.isLoaded || !sound) {
-        return
-      }
-
-      if (newStatus.didJustFinish) {
-        await sound?.setPositionAsync(0)
-      }
-    },
-    [sound]
+  const player = useAudioPlayer(
+    { uri: memo.uri },
+    { updateInterval: Math.round(1000 / 60) }
   )
+  const status = useAudioPlayerStatus(player)
 
   useEffect(() => {
-    loadSound()
-  }, [memo])
+    if (status.didJustFinish) {
+      void player.seekTo(0)
+    }
+  }, [status.didJustFinish, player])
 
   /**
    * Play or pause the audio
    */
   const playSound = useCallback(async () => {
-    if (!sound) {
+    if (status.playing) {
+      player.pause()
       return
     }
-    if (status?.isLoaded && status.isPlaying) {
-      await sound.pauseAsync()
-    } else {
-      await sound.replayAsync()
+    if (status.duration > 0 && status.currentTime >= status.duration) {
+      await player.seekTo(0)
     }
-  }, [sound, status])
-
-  useEffect(() => {
-    return sound
-      ? () => {
-          sound.unloadAsync()
-        }
-      : undefined
-  }, [sound])
+    player.play()
+  }, [player, status.playing, status.duration, status.currentTime])
 
   /**
-   * Format milliseconds to minutes:seconds
+   * Format seconds to minutes:seconds
    */
-  const formatMillis = (millis: number) => {
-    const minutes = Math.floor(millis / (1000 * 60))
-    const seconds = Math.floor((millis % (1000 * 60)) / 1000)
-    return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`
+  const formatSeconds = (seconds: number) => {
+    const totalSeconds = Math.max(0, Math.floor(seconds || 0))
+    const minutes = Math.floor(totalSeconds / 60)
+    const remainingSeconds = totalSeconds % 60
+    return `${minutes}:${remainingSeconds < 10 ? '0' : ''}${remainingSeconds}`
   }
 
-  const isPlaying = status?.isLoaded ? status.isPlaying : false
-  const position = status?.isLoaded ? status.positionMillis : 0
-  const duration = status?.isLoaded ? status.durationMillis : 1
-
-  const progress = position / (duration ?? 1)
-
-  /**
-   * Animated style for the playback blue dot indicator
-   */
-  const animatedIndicatorStyle = useAnimatedStyle(() => ({
-    left: `${progress * 100}%`,
-    // withTiming(`${progress * 100}%`, {
-    //   duration:
-    //     (status?.isLoaded && status.progressUpdateIntervalMillis) || 100,
-    // }),
-  }))
+  const isPlaying = status.playing
+  const position = status.currentTime ?? 0
+  const duration = status.duration ?? 0
+  const progress =
+    duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0
 
   // Compress or expand the audio waveform to fit the playback duration
-  let numLines = 50
-  let lines = []
+  const numLines = 50
+  const lines: number[] = []
 
   for (let i = 0; i < numLines; i++) {
+    if (memo.metering.length === 0) {
+      lines.push(NaN)
+      continue
+    }
     const meteringIndex = Math.floor((i * memo.metering.length) / numLines)
-    const nextMeteringIndex = Math.ceil(
-      ((i + 1) * memo.metering.length) / numLines
+    const nextMeteringIndex = Math.max(
+      meteringIndex + 1,
+      Math.ceil(((i + 1) * memo.metering.length) / numLines)
     )
     const values = memo.metering.slice(meteringIndex, nextMeteringIndex)
-    const average = values.reduce((sum, a) => sum + a, 0) / values.length
-    // lines.push(memo.metering[meteringIndex]);
+    const average =
+      values.length > 0
+        ? values.reduce((sum, a) => sum + a, 0) / values.length
+        : NaN
     lines.push(average)
   }
 
@@ -130,7 +88,8 @@ const MemoItem = ({ memo }: { memo: Memo }) => {
     return isNaN(height) ? 5 : height
   }
 
-  const isValidLine = (db: any) => typeof db === 'number' && !isNaN(db)
+  const isValidLine = (db: unknown): db is number =>
+    typeof db === 'number' && !isNaN(db)
 
   return (
     <View style={styles.container}>
@@ -168,7 +127,7 @@ const MemoItem = ({ memo }: { memo: Memo }) => {
             fontSize: 12,
           }}
         >
-          {formatMillis(position || 0)} / {formatMillis(duration || 0)}
+          {formatSeconds(position)} / {formatSeconds(duration)}
         </Text>
       </View>
     </View>
@@ -201,18 +160,6 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 80,
     justifyContent: 'center',
-  },
-  playbackBackground: {
-    height: 3,
-    backgroundColor: 'gainsboro',
-    borderRadius: 5,
-  },
-  playbackIndicator: {
-    width: 10,
-    aspectRatio: 1,
-    borderRadius: 10,
-    backgroundColor: 'royalblue',
-    position: 'absolute',
   },
   wave: {
     flexDirection: 'row',
